@@ -1,14 +1,18 @@
 const express = require("express")
 const router = express.Router()
 const auth = require("../middleware/auth")
-const upload = require("../middleware/upload")
+const storyUpload = require("../middleware/storyUpload")
 const c = require("../controllers/storyController")
+
+// public, so it works in <video src="..."> (also for archived stories)
+router.get("/:id/video", c.streamStoryVideo)
 
 router.use(auth)
 
 router.get("/", c.getStoriesFeed)
-router.post("/", upload.single("image"), c.createStory)
+router.post("/", storyUpload, c.createStory)
 router.post("/repost/:postId", c.repostToStory)
+router.post("/repost-reel/:reelId", c.repostReelToStory)
 
 // archive and highlights - keep before "/:id" routes
 router.get("/archive", c.getArchive)

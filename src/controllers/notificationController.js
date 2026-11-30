@@ -16,6 +16,7 @@ const getNotifications = async (req, res) => {
             type: n.type, // like | comment | follow | repost
             sender: shortUser(n.sender),
             post: n.post ? { _id: n.post._id, image: n.post.image } : null,
+            reel: n.reel ? { _id: n.reel } : null,
             text: n.text,
             read: n.read,
             createdAt: n.createdAt,

@@ -1,8 +1,10 @@
 require("dotenv").config();
+const http = require("http")
 const express = require("express")
 const cors = require("cors")
 const ConnectDb = require("./config/db")
 const errorHandler = require("./middleware/errorHandler")
+const { initSocket } = require("./socket")
 const PORT = process.env.PORT || 8000
 const app = express()
 
@@ -22,10 +24,15 @@ app.use("/stories", require("./router/storyRouter"))
 app.use("/notifications", require("./router/notificationRouter"))
 app.use("/images", require("./router/imageRouter"))
 app.use("/reels", require("./router/reelRouter"))
+app.use("/chats", require("./router/chatRouter"))
 
 app.use((req, res) => res.status(404).json({ message: "bunday yo'l yo'q" }))
 app.use(errorHandler)
 
-app.listen(PORT , ()=>{
+// one HTTP server for Express and Socket.IO (real-time chat)
+const server = http.createServer(app)
+initSocket(server)
+
+server.listen(PORT, () => {
     console.log(`http://localhost:${PORT}`);
 })

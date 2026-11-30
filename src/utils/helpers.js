@@ -29,9 +29,9 @@ const deleteImage = async (path) => {
 const isSame = (a, b) => String(a) === String(b)
 
 // Creates a notification, but never for your own action
-const notify = async ({ recipient, sender, type, post = null, text = "" }) => {
+const notify = async ({ recipient, sender, type, post = null, reel = null, text = "" }) => {
     if (isSame(recipient, sender)) return
-    await notificationModel.create({ recipient, sender, type, post, text })
+    await notificationModel.create({ recipient, sender, type, post, reel, text })
 }
 
 const USER_FIELDS = "username fullName avatar"

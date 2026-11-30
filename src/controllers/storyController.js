@@ -3,14 +3,40 @@ const postModel = require("../model/postModel")
 const highlightModel = require("../model/highlightModel")
 const imageModel = require("../model/imageModel")
 const userModel = require("../model/userModel")
+const reelModel = require("../model/reelModel")
 const { httpError, saveImage, deleteImage, isSame, notify, USER_FIELDS, shortUser } = require("../utils/helpers")
+const { saveToBucket, deleteFromBucket, streamFile } = require("../utils/gridfs")
+
+// Story videos live in GridFS: collections "stories.files" and "stories.chunks"
+const BUCKET = "stories"
+const IMAGE_MAX_SIZE = 5 * 1024 * 1024 // 5 MB, same as posts
+const MAX_DURATION = 30 // seconds
+
+// Populate options used by every story list
+const STORY_POPULATE = [
+    { path: "author", select: USER_FIELDS },
+    { path: "post", populate: { path: "author", select: USER_FIELDS } },
+    { path: "reel", select: "author", populate: { path: "author", select: USER_FIELDS } },
+]
+
+// Playable video path for video stories and reel reposts, otherwise null
+const storyVideo = (story) => {
+    if (story.type === "video") return `/stories/${story._id}/video`
+    if (story.type === "reel" && story.reel) return `/reels/${story.reel._id || story.reel}/video`
+    return null
+}
 
 const storyOut = (story, meId) => ({
     _id: story._id,
     type: story.type,
+    mediaType: story.type === "video" || story.type === "reel" ? "video" : "image",
     image: story.image,
+    video: storyVideo(story),
+    duration: story.duration ?? null,
     // for reposts: whose post is advertised (frontend shows "@username" link)
     post: story.post ? { _id: story.post._id, author: shortUser(story.post.author) } : null,
+    // for reel reposts: whose reel is shared (null if the reel was deleted)
+    reel: story.reel && story.reel.author ? { _id: story.reel._id, author: shortUser(story.reel.author) } : null,
     viewed: story.viewers.some((id) => isSame(id, meId)),
     // only the owner sees how many people viewed
     viewersCount: isSame(story.author._id, meId) ? story.viewers.length : undefined,
@@ -37,11 +63,36 @@ const addToHighlight = async ({ ownerId, highlightId, name, storyIds }) => {
     return highlightModel.create({ owner: ownerId, name: clean, storyIds })
 }
 
-// POST /stories  (multipart/form-data: image file, optional highlightId OR highlightName)
+// POST /stories  (multipart/form-data: image OR video file, optional duration, optional highlightId OR highlightName)
 const createStory = async (req, res) => {
     const { highlightId, highlightName } = req.body
-    const image = await saveImage(req.file, req.userId)
-    const story = await storyModel.create({ author: req.userId, type: "image", image })
+    const imageFile = req.files?.image?.[0]
+    const videoFile = req.files?.video?.[0]
+    if (!imageFile && !videoFile) throw httpError(400, "rasm yoki video tanlanmagan (field nomi: image yoki video)")
+    if (imageFile && videoFile) throw httpError(400, "faqat bittasini yuboring: rasm yoki video")
+
+    let story
+    if (imageFile) {
+        if (imageFile.size > IMAGE_MAX_SIZE) throw httpError(400, "rasm 5 MB dan katta bo'lmasin")
+        const image = await saveImage(imageFile, req.userId)
+        story = await storyModel.create({ author: req.userId, type: "image", image })
+    } else {
+        let duration = null
+        if (req.body.duration !== undefined && req.body.duration !== "") {
+            duration = Number(req.body.duration)
+            if (!Number.isFinite(duration) || duration < 0) throw httpError(400, "duration noto'g'ri")
+            if (duration > MAX_DURATION) throw httpError(400, "video 30 soniyadan oshmasin")
+        }
+        const video = await saveToBucket(BUCKET, videoFile, req.userId)
+        story = await storyModel.create({
+            author: req.userId,
+            type: "video",
+            video,
+            contentType: videoFile.mimetype,
+            size: videoFile.size,
+            duration,
+        })
+    }
     await story.populate("author", USER_FIELDS)
 
     let highlight = null
@@ -68,13 +119,31 @@ const repostToStory = async (req, res) => {
     res.status(201).json({ message: "post istoriyaga qo'yildi", story: storyOut(story, req.userId) })
 }
 
+// POST /stories/repost-reel/:reelId  - share a reel to your story
+const repostReelToStory = async (req, res) => {
+    const reel = await reelModel.findById(req.params.reelId).select("author")
+    if (!reel) throw httpError(404, "reel topilmadi")
+
+    const story = await storyModel.create({ author: req.userId, type: "reel", reel: reel._id })
+    await story.populate(STORY_POPULATE)
+    await notify({ recipient: reel.author, sender: req.userId, type: "repost", reel: reel._id })
+
+    res.status(201).json({ message: "reel istoriyaga qo'yildi", story: storyOut(story, req.userId) })
+}
+
+// GET /stories/:id/video  - public (works in <video src>), supports Range; also for archived stories
+const streamStoryVideo = async (req, res) => {
+    const story = await storyModel.findById(req.params.id).select("type video contentType size")
+    if (!story || story.type !== "video" || !story.video) throw httpError(404, "video topilmadi")
+    streamFile(req, res, { bucketName: BUCKET, fileId: story.video, size: story.size, contentType: story.contentType })
+}
+
 // GET /stories  - active stories grouped by user (story bar)
 const getStoriesFeed = async (req, res) => {
     const stories = await storyModel
         .find({ expiresAt: { $gt: new Date() } })
         .sort({ createdAt: 1 })
-        .populate("author", USER_FIELDS)
-        .populate({ path: "post", populate: { path: "author", select: USER_FIELDS } })
+        .populate(STORY_POPULATE)
 
     const groups = new Map()
     for (const story of stories) {
@@ -99,8 +168,7 @@ const getUserStories = async (req, res) => {
     const stories = await storyModel
         .find({ author: req.params.userId, expiresAt: { $gt: new Date() } })
         .sort({ createdAt: 1 })
-        .populate("author", USER_FIELDS)
-        .populate({ path: "post", populate: { path: "author", select: USER_FIELDS } })
+        .populate(STORY_POPULATE)
     res.json({ stories: stories.map((s) => storyOut(s, req.userId)) })
 }
 
@@ -125,8 +193,9 @@ const deleteStory = async (req, res) => {
     if (!story) throw httpError(404, "istoriya topilmadi")
     if (!isSame(story.author, req.userId)) throw httpError(403, "faqat o'z istoriyangizni o'chira olasiz")
 
-    // a repost uses the post's image, so only delete own uploaded images
+    // reposts use the post's image / the reel's video, so only delete own uploaded files
     if (story.type === "image") await deleteImage(story.image)
+    if (story.type === "video" && story.video) await deleteFromBucket(BUCKET, story.video)
     await story.deleteOne()
     await highlightModel.updateMany({ owner: req.userId }, { $pull: { storyIds: story._id } })
     res.json({ message: "istoriya o'chirildi" })
@@ -137,8 +206,7 @@ const getArchive = async (req, res) => {
     const stories = await storyModel
         .find({ author: req.userId })
         .sort({ createdAt: -1 })
-        .populate("author", USER_FIELDS)
-        .populate({ path: "post", populate: { path: "author", select: USER_FIELDS } })
+        .populate(STORY_POPULATE)
     res.json({ stories: stories.map((s) => storyOut(s, req.userId)) })
 }
 
@@ -151,6 +219,7 @@ const getArchiveImage = async (req, res) => {
     const inHighlight = !isOwner && await highlightModel.exists({ owner: story.author, storyIds: story._id })
     if (!isOwner && !inHighlight) throw httpError(403, "bu istoriya arxivda, faqat egasi ko'ra oladi")
 
+    if (!story.image) throw httpError(400, "bu istoriya video, rasmi yo'q")
     const imageId = story.image.split("/images/")[1]
     const image = imageId && await imageModel.findById(imageId)
     if (!image) throw httpError(404, "rasm topilmadi")
@@ -202,6 +271,6 @@ const deleteHighlight = async (req, res) => {
 }
 
 module.exports = {
-    createStory, repostToStory, getStoriesFeed, getUserStories, viewStory, getViewers, deleteStory,
+    createStory, repostToStory, repostReelToStory, streamStoryVideo, getStoriesFeed, getUserStories, viewStory, getViewers, deleteStory,
     getArchive, getArchiveImage, getHighlights, createHighlight, addHighlightStories, deleteHighlight,
 }

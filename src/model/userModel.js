@@ -23,6 +23,8 @@ const userModel = new mongoose.Schema({
     fullName: { type: String, default: "" },
     bio: { type: String, default: "", maxlength: 150 },
     avatar: { type: String, default: "" },
+    // set when the user's last socket disconnects (chat "oxirgi marta ...")
+    lastSeen: { type: Date, default: null },
     followers: [{ type: mongoose.Schema.Types.ObjectId, ref: "InstaUser" }],
     following: [{ type: mongoose.Schema.Types.ObjectId, ref: "InstaUser" }],
     // short profile note, visible for 24 hours

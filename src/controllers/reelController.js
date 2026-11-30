@@ -1,13 +1,12 @@
-const mongoose = require("mongoose")
 const reelModel = require("../model/reelModel")
 const reelCommentModel = require("../model/reelCommentModel")
 const userModel = require("../model/userModel")
-const { httpError, isSame, shortUser } = require("../utils/helpers")
+const { httpError, isSame, notify, shortUser } = require("../utils/helpers")
+const { saveToBucket, deleteFromBucket, streamFile } = require("../utils/gridfs")
 
 const AUTHOR_FIELDS = "username fullName avatar followers"
 
 // Videos are stored in GridFS: collections "reels.files" and "reels.chunks"
-const bucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "reels" })
 
 // Shape of a reel in every API response
 const reelOut = (reel, meId) => ({
@@ -34,18 +33,11 @@ const createReel = async (req, res) => {
     const caption = (req.body.caption || "").trim()
     if (caption.length > 2200) throw httpError(400, "izoh 2200 belgidan oshmasin")
 
-    const upload = bucket().openUploadStream(req.file.originalname || "reel", {
-        metadata: { owner: req.userId, contentType: req.file.mimetype },
-    })
-    await new Promise((resolve, reject) => {
-        upload.once("finish", resolve)
-        upload.once("error", reject)
-        upload.end(req.file.buffer)
-    })
+    const videoId = await saveToBucket("reels", req.file, req.userId)
 
     const reel = await reelModel.create({
         author: req.userId,
-        video: upload.id,
+        video: videoId,
         contentType: req.file.mimetype,
         size: req.file.size,
         caption,
@@ -92,53 +84,29 @@ const getReel = async (req, res) => {
 const streamVideo = async (req, res) => {
     const reel = await reelModel.findById(req.params.id).select("video contentType size")
     if (!reel) throw httpError(404, "reel topilmadi")
-
-    const size = reel.size
-    res.set("Content-Type", reel.contentType)
-    res.set("Accept-Ranges", "bytes")
-    res.set("Cache-Control", "public, max-age=31536000, immutable")
-
-    let start = 0
-    let end = size - 1
-    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "")
-    if (range) {
-        if (range[1]) {
-            start = Number(range[1])
-            if (range[2]) end = Math.min(Number(range[2]), size - 1)
-        } else if (range[2]) {
-            start = Math.max(0, size - Number(range[2])) // "bytes=-500" = last 500 bytes
-        }
-        if (start > end || start >= size) {
-            res.set("Content-Range", `bytes */${size}`)
-            return res.status(416).end()
-        }
-        res.status(206)
-        res.set("Content-Range", `bytes ${start}-${end}/${size}`)
-    }
-    res.set("Content-Length", String(end - start + 1))
-
-    const stream = bucket().openDownloadStream(reel.video, { start, end: end + 1 })
-    stream.on("error", () => res.destroy())
-    stream.pipe(res)
+    streamFile(req, res, { bucketName: "reels", fileId: reel.video, size: reel.size, contentType: reel.contentType })
 }
 
-// Toggles the user in likes / saves / reposts
-const toggle = (field, keys) => async (req, res) => {
-    const reel = await reelModel.findById(req.params.id).select(field)
+// Toggles the user in likes / saves / reposts; notifyType - notification sent to the owner when adding
+const toggle = (field, keys, notifyType = null) => async (req, res) => {
+    const reel = await reelModel.findById(req.params.id).select(`${field} author`)
     if (!reel) throw httpError(404, "reel topilmadi")
 
     const active = reel[field].some((id) => isSame(id, req.userId))
     await reelModel.updateOne({ _id: reel._id }, { [active ? "$pull" : "$addToSet"]: { [field]: req.userId } })
+    if (!active && notifyType) {
+        await notify({ recipient: reel.author, sender: req.userId, type: notifyType, reel: reel._id })
+    }
     const count = reel[field].length + (active ? -1 : 1)
     res.json({ [keys.flag]: !active, [keys.count]: count, message: active ? keys.off : keys.on })
 }
 
 // POST /reels/:id/like | /save | /repost
-const toggleLike = toggle("likes", { flag: "isLiked", count: "likesCount", on: "yoqdi", off: "like olib tashlandi" })
+const toggleLike = toggle("likes", { flag: "isLiked", count: "likesCount", on: "yoqdi", off: "like olib tashlandi" }, "like")
 const toggleSave = toggle("saves", { flag: "isSaved", count: "savesCount", on: "saqlandi", off: "saqlanganlardan olindi" })
 const toggleRepost = toggle("reposts", {
     flag: "isReposted", count: "repostsCount", on: "profilingizga repost qilindi", off: "repost olib tashlandi",
-})
+}, "repost")
 
 const commentOut = (c) => ({ _id: c._id, text: c.text, author: shortUser(c.author), createdAt: c.createdAt })
 
@@ -162,6 +130,7 @@ const addComment = async (req, res) => {
 
     const comment = await reelCommentModel.create({ reel: reel._id, author: req.userId, text })
     await comment.populate("author", "username fullName avatar")
+    await notify({ recipient: reel.author, sender: req.userId, type: "comment", reel: reel._id, text })
     res.status(201).json({ comment: commentOut(comment), commentsCount: reel.commentsCount })
 }
 
@@ -184,7 +153,7 @@ const deleteReel = async (req, res) => {
     if (!reel) throw httpError(404, "reel topilmadi")
     if (!isSame(reel.author, req.userId)) throw httpError(403, "faqat o'z reelingizni o'chira olasiz")
 
-    await bucket().delete(reel.video).catch(() => {})
+    await deleteFromBucket("reels", reel.video)
     await reelCommentModel.deleteMany({ reel: reel._id })
     await reel.deleteOne()
     res.json({ message: "reel o'chirildi" })

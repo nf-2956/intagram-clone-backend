@@ -69,21 +69,30 @@ npm run dev            # http://localhost:8000
 
 ## Istoriya — `/stories`
 
-Istoriya 24 soatdan keyin lentadan yo'qoladi, lekin egasining arxivida qoladi (o'chirilmaguncha). Ikki turi bor: `image` (o'z rasmi) va `repost` (boshqaning postini
-istoriyada reklama qilish — `post.author` o'sha post egasi).
+Istoriya 24 soatdan keyin lentadan yo'qoladi, lekin egasining arxivida qoladi (o'chirilmaguncha). To'rt turi bor:
+`image` (o'z rasmi), `video` (o'z videosi), `repost` (boshqaning postini istoriyada reklama qilish — `post.author` o'sha
+post egasi) va `reel` (reelni istoriyaga ulashish — `reel.author` reel egasi).
 
-**Story** ko'rinishi: `{ _id, type, image, post: { _id, author } | null, viewed, viewersCount, createdAt, expiresAt }`
-(`viewersCount` faqat o'z istoriyangizda keladi).
+**Story** ko'rinishi: `{ _id, type, mediaType, image, video, duration, post: { _id, author } | null, reel: { _id, author } | null,
+viewed, viewersCount, createdAt, expiresAt }` (`viewersCount` faqat o'z istoriyangizda keladi).
+
+- `mediaType`: `"image"` (`image`, `repost`) yoki `"video"` (`video`, `reel`).
+- `image` — faqat `image`/`repost` turida; video turlarida yo'q.
+- `video` — video yo'li yoki `null`: o'z videosi uchun `"/stories/<storyId>/video"`, reel uchun `"/reels/<reelId>/video"`.
+  `<video src={API_URL + story.video}>` (tokensiz).
+- `duration` — video uzunligi (soniya) yoki `null`.
 
 | Metod | Yo'l | Body | Javob |
 |---|---|---|---|
 | GET | `/stories` | — | `{ groups: [{ user, stories: [Story], allViewed }] }` — story bar uchun, o'zingizniki birinchi |
-| POST | `/stories` | FormData: `image` (fayl); ixtiyoriy `highlightId` (bor highlight'ga) yoki `highlightName` (yangi highlight) | `{ story, highlight \| null }` |
+| POST | `/stories` | FormData: `image` (rasm, 5 MB) **yoki** `video` (mp4/webm/mov, 15 MB) + ixtiyoriy `duration` (soniya, 30 dan oshmasin); ixtiyoriy `highlightId` (bor highlight'ga) yoki `highlightName` (yangi highlight) | `{ story, highlight \| null }` — aynan bittasi (`image` yoki `video`) bo'lishi shart, aks holda `400`; `duration > 30` → `400` |
 | POST | `/stories/repost/:postId` | — | `{ story }` |
+| POST | `/stories/repost-reel/:reelId` | — | `201 { story }` (`type: "reel"`), reel egasiga bildirishnoma |
+| GET | `/stories/:id/video` | — | video fayli (tokensiz, `Range` qo'llanadi; arxivdagi istoriya uchun ham ishlaydi) |
 | GET | `/stories/user/:userId` | — | `{ stories: [Story] }` |
 | POST | `/stories/:id/view` | — | `{ viewed: true }` — istoriya ochilganda chaqiring |
 | GET | `/stories/:id/viewers` | — | `{ viewers: [user] }` — faqat egasi |
-| DELETE | `/stories/:id` | — | faqat egasi; arxivdan ham, highlight'lardan ham o'chadi |
+| DELETE | `/stories/:id` | — | faqat egasi; arxivdan ham, highlight'lardan ham o'chadi (o'z videosi GridFS'dan ham o'chadi) |
 
 ### Arxiv va highlight (Aktualniy)
 
@@ -92,7 +101,7 @@ istoriyada reklama qilish — `post.author` o'sha post egasi).
 | Metod | Yo'l | Body | Javob |
 |---|---|---|---|
 | GET | `/stories/archive` | — | `{ stories: [Story] }` — o'z istoriyalaringiz, eskilari ham, yangisi birinchi |
-| GET | `/stories/archive/:id/image` | — | rasm fayli; token kerak (`fetch` + `blob`). Egasi yoki istoriya highlight'da bo'lsa hamma |
+| GET | `/stories/archive/:id/image` | — | rasm fayli; token kerak (`fetch` + `blob`). Egasi yoki istoriya highlight'da bo'lsa hamma. Video istoriyada `400` — `story.video` dan foydalaning |
 | GET | `/stories/highlights` | `?username=ali` ixtiyoriy | `{ highlights: [Highlight] }` — username bo'lmasa o'zingizniki |
 | POST | `/stories/highlights` | `{ name, storyIds }` | `{ highlight }` |
 | POST | `/stories/highlights/:id/stories` | `{ storyIds }` | `{ highlight }` — bor highlight'ga qo'shish |
@@ -100,11 +109,12 @@ istoriyada reklama qilish — `post.author` o'sha post egasi).
 
 ## Bildirishnoma — `/notifications`
 
-Like, izoh, follow va repost bo'lganda avtomatik yaratiladi (o'zingizning harakatingizga yaratilmaydi).
+Like, izoh, follow va repost bo'lganda avtomatik yaratiladi (o'zingizning harakatingizga yaratilmaydi). Reel'lar uchun ham:
+reel like (faqat like bosilganda), reel izohi, reel'ni profilga repost va reel'ni istoriyaga repost.
 
 | Metod | Yo'l | Javob |
 |---|---|---|
-| GET | `/notifications` | `{ notifications: [{ _id, type, sender, post: { _id, image } \| null, text, read, createdAt }] }` |
+| GET | `/notifications` | `{ notifications: [{ _id, type, sender, post: { _id, image } \| null, reel: { _id } \| null, text, read, createdAt }] }` |
 | GET | `/notifications/unread-count` | `{ count }` — qizil belgi uchun |
 | PATCH | `/notifications/read-all` | hammasini o'qilgan qilish |
 | PATCH | `/notifications/:id/read` | bittasini o'qilgan qilish |
@@ -135,6 +145,55 @@ isSaved, repostsCount, isReposted, commentsCount, createdAt }`. Video: `<video s
 | GET | `/reels/user/:username?type=own` | `type`: `own` \| `saved` \| `reposts` | `{ reels: [Reel] }` — `saved` faqat o'zingizniki |
 
 Like/save/repost bosilsa yoqadi, yana bosilsa bekor qiladi.
+
+## Chat — `/chats`
+
+Ikki kishi o'rtasidagi yozishma. Hammasi token bilan. Xabar matni 1–1000 belgi.
+
+**Conversation** ko'rinishi: `{ _id, user: { _id, username, fullName, avatar, online, lastSeen }, lastMessage: { text, sender, createdAt } | null, unreadCount, updatedAt }`
+(`online` — hozir saytda ochiqmi, `lastSeen` — oxirgi marta qachon chiqib ketgan, sana yoki `null`)
+(`user` — suhbatdosh, `unreadCount` — sizga kelgan o'qilmagan xabarlar).
+
+**Message** ko'rinishi: `{ _id, conversation, sender, text, read, createdAt }` (`sender` — user id satri).
+
+| Metod | Yo'l | Body | Javob |
+|---|---|---|---|
+| GET | `/chats` | — | `{ conversations: [Conversation] }` — yangisi birinchi |
+| POST | `/chats` | `{ userId }` | `{ conversation }` — bor bo'lsa o'shani, bo'lmasa yangisini qaytaradi. O'zingiz → `400`, user yo'q → `404` |
+| GET | `/chats/unread-count` | — | `{ count }` — sizga kelgan jami o'qilmagan xabarlar |
+| GET | `/chats/:id/messages?before=<ISO sana>&limit=30` | — | `{ messages: [Message], hasMore }` — `before` dan oldingi eng yangi `limit` ta xabar, **eskisi birinchi**. Oldingi sahifa uchun `before = messages[0].createdAt`. Ishtirokchi bo'lmasangiz `403` |
+| POST | `/chats/:id/messages` | `{ text }` | `201 { message }` — socket `message:send` bilan bir xil (`message:new` yuboriladi) |
+| PATCH | `/chats/:id/read` | — | `{ ok: true }` — suhbatdoshning xabarlarini o'qilgan qiladi, unga `chat:read` boradi |
+
+### Chat (Socket.IO)
+
+Real vaqt uchun Socket.IO v4 (o'sha manzil va port). Ulanishda token beriladi, noto'g'ri token bo'lsa `connect_error`.
+
+```js
+import { io } from "socket.io-client"
+
+const socket = io(API_URL, { auth: { token } })
+socket.on("connect_error", (err) => console.log(err.message))
+
+socket.on("message:new", ({ conversationId, message, conversation }) => { /* ... */ })
+socket.on("typing", ({ conversationId, userId }) => { /* ... */ })
+socket.on("chat:read", ({ conversationId, readerId }) => { /* ... */ })
+
+socket.emit("message:send", { conversationId, text }, (res) => {
+  if (res.error) alert(res.error)
+  else console.log(res.message)
+})
+socket.emit("typing", { conversationId })
+```
+
+| Yo'nalish | Event | Ma'lumot |
+|---|---|---|
+| client → server | `message:send` | `{ conversationId, text }` + ack → `{ message }` yoki `{ error }` |
+| client → server | `typing` | `{ conversationId }` |
+| server → client | `message:new` | `{ conversationId, message, conversation }` — ikkala ishtirokchiga; `conversation` har biriga o'z nuqtai nazaridan (Conversation ko'rinishi) |
+| server → client | `typing` | `{ conversationId, userId }` — faqat suhbatdoshga |
+| server → client | `chat:read` | `{ conversationId, readerId }` — faqat suhbatdoshga |
+| server → client | `presence` | `{ userId, online, lastSeen }` — hammaga; foydalanuvchi birinchi tab'ni ochganda `online: true`, oxirgisini yopganda `online: false` |
 
 ## Rasm — `/images`
 
