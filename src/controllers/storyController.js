@@ -147,6 +147,7 @@ const getStoriesFeed = async (req, res) => {
 
     const groups = new Map()
     for (const story of stories) {
+        if (!story.author) continue // author account was deleted
         const key = String(story.author._id)
         if (!groups.has(key)) groups.set(key, { user: shortUser(story.author), stories: [] })
         groups.get(key).stories.push(storyOut(story, req.userId))
