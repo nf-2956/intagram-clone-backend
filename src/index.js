@@ -18,6 +18,8 @@ app.use(cors())
 
 ConnectDb()
 
+app.get("/health", (req, res) => res.json({ ok: true }))
+
 app.use("/user", require("./router/userRouter"))
 app.use("/posts", require("./router/postRouter"))
 app.use("/stories", require("./router/storyRouter"))
